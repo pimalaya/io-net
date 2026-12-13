@@ -1,0 +1,23 @@
+[package]
+name = "io-net"
+description = "I/O-free network requests for Rust"
+version = "0.1.0"
+authors = ["Clément DOUIN (soywod) <pimalaya.org@posteo.net>"]
+rust-version = "1.87"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+categories = ["asynchronous", "network-programming", "no-std"]
+keywords = ["pimalaya", "io-free", "network", "sans-io", "no-std"]
+homepage = "https://pimalaya.org"
+documentation = "https://docs.rs/io-net/latest/io_net"
+repository = "https://github.com/pimalaya/io-net"
+
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]
+
+[dependencies]
+io-free = { version = "0.1", default-features = false }
+
+[patch.crates-io]
+io-free = { git = "https://github.com/pimalaya/io-free", branch = "master" }
