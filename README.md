@@ -101,6 +101,8 @@ fn main() {
 
 ## Usage
 
+A coroutine imports the ask trait with the bound it names, `use io_net::{NetAsk, NetIo};`: the methods it calls on `Io` come from `NetAsk`, and rustc finds them only with the trait in scope (E0599 otherwise).
+
 See documentation at [docs.rs](https://docs.rs/io-net/latest/io_net).
 
 ## Examples
