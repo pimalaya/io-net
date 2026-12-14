@@ -198,3 +198,106 @@ enum Woke {
     /// A wake holding no bytes.
     Owned(NetWake<'static>),
 }
+
+#[cfg(test)]
+mod tests {
+    use core::{future::Future, pin::Pin, pin::pin};
+
+    use alloc::{string::String, vec, vec::Vec};
+
+    use io_free::{
+        buffer::{Handle, HostBuffers, ReadBuffer},
+        forward::Relay,
+        io::Io,
+        pump::{Pump, PumpState},
+        vocab,
+        vocab::Vocab,
+    };
+
+    use crate::{NetAsk, NetError, NetRead, NetWrite, tls::NetTlsUpgrade};
+
+    const H: Handle = Handle(0);
+
+    vocab! {
+        Lay, LayYield, LayOutput {
+            Read(NetRead),
+            Write(NetWrite),
+            TlsUpgrade(NetTlsUpgrade),
+        }
+    }
+
+    vocab! {
+        Lines, LinesYield, LinesOutput {
+            Read(NetRead),
+            Write(NetWrite),
+        }
+    }
+
+    /// A layer passing every request of `inner`, a coroutine over `W`
+    /// pinned by the caller, down to `V`, over `buffer`.
+    async fn relay_any<W, V, F, B>(_: Io<W>, io: Io<V>, inner: Pin<&mut F>, buffer: B) -> F::Output
+    where
+        W: Relay<V>,
+        V: Vocab,
+        F: Future,
+        B: HostBuffers,
+    {
+        let mut pump = Pump::<W, _, _>::new(inner, buffer);
+
+        loop {
+            match pump.resume() {
+                PumpState::Yielded {
+                    request: ask,
+                    answer,
+                } => {
+                    W::forward(ask, io, answer).await;
+                }
+                PumpState::Complete(output) => break output,
+            }
+        }
+    }
+
+    /// Reads a line, upgrades to TLS, reads what came.
+    async fn line_then_upgrade(io: Io<Lay>) -> Result<Vec<u8>, NetError> {
+        io.read_until(H, |mut view| {
+            let end = view.data().iter().position(|byte| *byte == b'\n')?;
+            view.consume(end + 1);
+            Some(())
+        })
+        .await?;
+        let alpn = vec![String::from("smtp")];
+        io.tls_upgrade(H, String::from("smtp.example.org"), alpn)
+            .await?;
+        io.read(H, |view| view.data().to_vec()).await
+    }
+
+    /// Holds when `T` is `Send`.
+    fn send<T: Send>(_: &T) {}
+
+    /// One generic relay runs a coroutine over a vocabulary of its own
+    /// above a larger one, and over the same one.
+    #[test]
+    fn a_relay_is_written_once_for_any_vocabulary() {
+        let lines = Io::<Lines>::new();
+        let lay = Io::<Lay>::new();
+
+        let narrow = pin!(async { lines.write(H, &[b"EHLO\n"]).await });
+        let narrow = relay_any(lines, lay, narrow, ReadBuffer::new(4, 64));
+        send(&narrow);
+
+        let same = pin!(line_then_upgrade(lay));
+        let same = relay_any(lay, lay, same, ReadBuffer::new(4, 64));
+        send(&same);
+    }
+
+    /// Layers keep a coroutine `Send`, so a multi-thread runtime can move
+    /// it.
+    #[test]
+    fn a_coroutine_through_layers_stays_send() {
+        let io = Io::<Lay>::new();
+        let inner = pin!(line_then_upgrade(io));
+        let one = pin!(relay_any(io, io, inner, ReadBuffer::new(4, 4)));
+        let deep = relay_any(io, io, one, ReadBuffer::new(4, 4));
+        send(&deep);
+    }
+}

@@ -293,39 +293,3 @@ fn the_end_of_the_stream_crosses_the_layers() {
     assert!(matches!(second, Err(NetError::Eof)), "{second:?}");
     assert_eq!(reads, 2);
 }
-
-/// One generic relay runs a coroutine over a vocabulary of its own above a
-/// larger one.
-#[test]
-fn a_relay_is_written_once_for_any_vocabulary() {
-    let inner = async {
-        let io = Io::<Lines>::new();
-        io.write(H, &[b"EHLO\n"]).await?;
-        io.read_until(H, |mut view| {
-            let data = view.data();
-            let end = data.iter().position(|byte| *byte == b'\n')?;
-            view.consume(end + 1);
-            Some(data[..end].to_vec())
-        })
-        .await
-    };
-
-    let inner = pin!(inner);
-    let layer = relay_any(Io::<Lines>::new(), IO, inner, ReadBuffer::new(4, 64));
-    let (out, peer) = peer(layer, b"250 hello\n", 4096);
-
-    assert_eq!(out.unwrap(), b"250 hello");
-    assert_eq!(peer.written, b"EHLO\n");
-    assert_eq!(peer.asked, ["write", "read"]);
-}
-
-/// Layers keep a coroutine `Send`, so a multi-thread runtime can move it.
-#[test]
-fn a_coroutine_through_layers_stays_send() {
-    fn send<T: Send>(_: &T) {}
-
-    let inner = pin!(line_then_upgrade(IO));
-    let one = pin!(relay(inner, ReadBuffer::new(4, 4)));
-    let deep = relay(one, ReadBuffer::new(4, 4));
-    send(&deep);
-}

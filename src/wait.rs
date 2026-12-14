@@ -200,3 +200,49 @@ pub(crate) fn wake_reply<'b, V: Yields<NetWait>>(
         woken,
     }))
 }
+
+#[cfg(test)]
+mod tests {
+    use core::error::Error;
+
+    use io_free::{buffer::Handle, pump::Refused, vocab::Request};
+
+    use crate::{
+        NetError, NetOutOfStep,
+        wait::{NET_WAIT_HANDLES, NetHandles, NetWait, NetWaitFor},
+    };
+
+    #[test]
+    #[should_panic = "too many handles in a wait"]
+    fn handles_past_the_limit_panic() {
+        let mut handles = NetHandles::none();
+
+        for n in 0..=NET_WAIT_HANDLES as u32 {
+            handles.push(Handle(n));
+        }
+    }
+
+    /// A wait touches every handle it watches, so a run dropped mid-wait
+    /// marks them all, and a refused wait fails as a lost connection.
+    #[test]
+    fn a_wait_touches_every_watched_handle() {
+        let mut handles = NetHandles::none();
+        handles.push(Handle(1));
+        handles.push(Handle(2));
+
+        let wait = NetWaitFor {
+            handles,
+            ..Default::default()
+        };
+
+        assert_eq!(NetWait::handles(&wait), [Handle(1), Handle(2)]);
+        assert_eq!(NetWait::unread_handles(&wait), [Handle(1), Handle(2)]);
+
+        let Some(Err(err)) = NetWait::refuse(Refused::OutOfStep) else {
+            panic!("a wait is refused");
+        };
+        assert!(matches!(err, NetError::Failed(_)));
+        let source = err.source().and_then(|source| source.downcast_ref());
+        assert_eq!(source, Some(&NetOutOfStep));
+    }
+}

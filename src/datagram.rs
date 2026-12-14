@@ -157,3 +157,74 @@ impl Request for NetSendTo {
 pub trait DatagramIo: Yields<NetBind> + Yields<NetSendTo> + Yields<NetWait> {}
 
 impl<V> DatagramIo for V where V: Yields<NetBind> + Yields<NetSendTo> + Yields<NetWait> {}
+
+#[cfg(test)]
+mod tests {
+    use core::net::SocketAddr;
+
+    use alloc::{vec, vec::Vec};
+
+    use io_free::{buffer::Handle, vocab::Request};
+
+    use crate::datagram::{NET_FILTER_BYTES, NetBind, NetFilter, NetSendTo, NetSendToParams};
+
+    fn peer() -> SocketAddr {
+        "192.0.2.9:3478".parse().unwrap()
+    }
+
+    #[test]
+    fn filters_take_by_peer_first_byte_and_bytes() {
+        let txid = [9u8; NET_FILTER_BYTES];
+        let stun = NetFilter::ANY.first(0, 3).bytes_at(8, &txid);
+        let mut datagram = vec![0u8; 20];
+        datagram[8..].copy_from_slice(&txid);
+
+        assert!(NetFilter::ANY.is_any());
+        assert!(NetFilter::ANY.matches(peer(), b""));
+        assert!(stun.matches(peer(), &datagram));
+        assert!(stun.from(peer()).matches(peer(), &datagram));
+        assert!(
+            !stun
+                .from("192.0.2.1:1".parse().unwrap())
+                .matches(peer(), &datagram)
+        );
+        assert!(!stun.matches(peer(), &datagram[..19]));
+        datagram[0] = 0x80;
+        assert!(!stun.matches(peer(), &datagram));
+        assert!(!stun.matches(peer(), b""));
+    }
+
+    /// An IPv6 peer is matched by address and port: its flow label changes
+    /// from one datagram to the next.
+    #[test]
+    fn a_filter_ignores_the_flow_label() {
+        let peer: SocketAddr = "[2001:db8::1]:3478".parse().unwrap();
+        let mut labelled = peer;
+
+        if let SocketAddr::V6(v6) = &mut labelled {
+            v6.set_flowinfo(0x12345);
+        }
+
+        assert!(NetFilter::ANY.from(peer).matches(labelled, b"x"));
+    }
+
+    #[test]
+    #[should_panic = "filter bytes too long"]
+    fn filter_bytes_past_the_limit_panic() {
+        let _ = NetFilter::ANY.bytes_at(0, &[0; NET_FILTER_BYTES + 1]);
+    }
+
+    /// A send touches its socket, so a run dropped mid-send marks it; a
+    /// bind touches none, a new socket being in step.
+    #[test]
+    fn a_send_touches_its_socket_and_a_bind_none() {
+        let send = NetSendToParams {
+            handle: Handle(3),
+            peer: peer(),
+            datagram: Vec::new(),
+        };
+
+        assert_eq!(NetSendTo::handles(&send), [Handle(3)]);
+        assert!(NetBind::handles(&peer()).is_empty());
+    }
+}

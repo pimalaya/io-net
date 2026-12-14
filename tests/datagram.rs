@@ -20,7 +20,7 @@ use io_free::{
     vocab,
     vocab::{Request, Yields},
 };
-use io_net::{NetAnswer, NetAsk, NetError, NetRead, datagram::*, wait::*};
+use io_net::{NetAnswer, NetAsk, NetError, NetRead, datagram::*, net_group, wait::*};
 
 /// The host's clock, a request of this test alone.
 pub enum Now {}
@@ -335,58 +335,6 @@ fn a_send_hands_its_buffer_back_and_take_sorts_requests() {
     assert_eq!(capacity, 4);
 }
 
-#[test]
-fn filters_take_by_peer_first_byte_and_bytes() {
-    let txid = [9u8; NET_FILTER_BYTES];
-    let stun = NetFilter::ANY.first(0, 3).bytes_at(8, &txid);
-    let mut datagram = vec![0u8; 20];
-    datagram[8..].copy_from_slice(&txid);
-
-    assert!(NetFilter::ANY.is_any());
-    assert!(NetFilter::ANY.matches(peer(), b""));
-    assert!(stun.matches(peer(), &datagram));
-    assert!(stun.from(peer()).matches(peer(), &datagram));
-    assert!(
-        !stun
-            .from("192.0.2.1:1".parse().unwrap())
-            .matches(peer(), &datagram)
-    );
-    assert!(!stun.matches(peer(), &datagram[..19]));
-    datagram[0] = 0x80;
-    assert!(!stun.matches(peer(), &datagram));
-    assert!(!stun.matches(peer(), b""));
-}
-
-/// An IPv6 peer is matched by address and port: its flow label changes
-/// from one datagram to the next.
-#[test]
-fn a_filter_ignores_the_flow_label() {
-    let peer: SocketAddr = "[2001:db8::1]:3478".parse().unwrap();
-    let mut labelled = peer;
-
-    if let SocketAddr::V6(v6) = &mut labelled {
-        v6.set_flowinfo(0x12345);
-    }
-
-    assert!(NetFilter::ANY.from(peer).matches(labelled, b"x"));
-}
-
-#[test]
-#[should_panic = "filter bytes too long"]
-fn filter_bytes_past_the_limit_panic() {
-    let _ = NetFilter::ANY.bytes_at(0, &[0; NET_FILTER_BYTES + 1]);
-}
-
-#[test]
-#[should_panic = "too many handles in a wait"]
-fn handles_past_the_limit_panic() {
-    let mut handles = NetHandles::none();
-
-    for n in 0..=NET_WAIT_HANDLES as u32 {
-        handles.push(Handle(n));
-    }
-}
-
 /// A layer passing every request down, over a buffer lent by its caller.
 async fn relay<F: Future, B: HostBuffers>(inner: Pin<&mut F>, buffer: B) -> F::Output {
     let mut pump = Pump::<Dg, _, _>::new(inner, buffer);
@@ -523,7 +471,7 @@ fn a_pump_runs_a_dyn_future() {
 
 vocab! {
     Grouped, GroupedYield, GroupedOutput {
-        Net(group io_net::net_group),
+        Net(group net_group),
     }
 }
 

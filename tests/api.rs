@@ -385,17 +385,6 @@ fn a_full_buffer_fails_the_read() {
     assert_eq!(source.as_deref(), Some("Read buffer full at 2 bytes"));
 }
 
-#[test]
-fn a_timeout_and_an_end_of_stream_display_without_source() {
-    let timed_out = NetError::TimedOut;
-    assert_eq!(timed_out.to_string(), "Network request timed out");
-    assert!(timed_out.source().is_none());
-
-    let eof = NetError::Eof;
-    assert_eq!(eof.to_string(), "Stream ended before the read completed");
-    assert!(eof.source().is_none());
-}
-
 /// A failed chunk stops the write, whichever it is, a full one or the last
 /// short one: its error is the write's, the next chunk is never asked.
 #[test]

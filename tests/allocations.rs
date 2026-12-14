@@ -12,6 +12,7 @@ use std::{
     alloc::{GlobalAlloc, Layout, System},
     cell::Cell,
     future::Future,
+    net::SocketAddr,
     pin::{Pin, pin},
     time::Duration,
 };
@@ -344,7 +345,7 @@ vocab! {
 
 /// Echoes `n` datagrams, its send buffer handed back each time.
 async fn echo_datagrams(io: Io<Push>, n: usize) {
-    let peer = std::net::SocketAddr::from(([192, 0, 2, 1], 3478));
+    let peer = SocketAddr::from(([192, 0, 2, 1], 3478));
     let mut buf = Vec::with_capacity(64);
 
     for _ in 0..n {
@@ -364,7 +365,7 @@ fn answer_datagrams(
     coroutine: Pin<&mut dyn Future<Output = ()>>,
     buffer: &mut ReadBuffer,
 ) -> usize {
-    let peer = std::net::SocketAddr::from(([192, 0, 2, 1], 3478));
+    let peer = SocketAddr::from(([192, 0, 2, 1], 3478));
     let mut pump = Pump::<Push, _, _>::new(coroutine, buffer);
     let mut sent = 0;
 

@@ -341,7 +341,8 @@ vocab! {
 /// The [`Net`] group of requests, for a vocabulary entry: every network
 /// request, streams and datagram sockets alike.
 ///
-/// Embedded by an entry written `Net(group io_net::net_group)`.
+/// Embedded by an entry written `Net(group net_group)`, the macro brought in
+/// by `use io_net::net_group;`.
 #[macro_export]
 macro_rules! net_group {
     (@yield) => { $crate::NetYield };
@@ -874,5 +875,191 @@ impl<V: Vocab, B: HostBuffers> NetAnswer for Answer<'_, V, B> {
     {
         let viewed = Viewed { handle, from, now };
         self.viewed(viewed, wake_reply::<V>);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use core::{error::Error, pin::pin};
+
+    use alloc::{string::ToString, vec::Vec};
+
+    use io_free::{
+        buffer::{Handle, ReadBuffer},
+        io::Io,
+        pump::{Pump, PumpState, Refused},
+        slot::Route,
+        vocab,
+        vocab::{Request, Yields},
+    };
+
+    use crate::{
+        NetAsk, NetClose, NetError, NetOutOfStep, NetOutput, NetRead, NetSlot, NetTooManyStreams,
+        NetWrite, NetYield,
+        connect::{NetConnect, NetEndpoint, NetOpen, NetProfile},
+        datagram::{NetBind, NetSendTo},
+        tls::{NetTlsAccept, NetTlsUpgrade},
+        wait::NetWait,
+    };
+
+    /// A request answered by a count, a request of this test alone.
+    pub enum Count {}
+
+    impl Request for Count {
+        type Params = ();
+        type Output<'a> = u32;
+    }
+
+    vocab! {
+        Grouped, GroupedYield, GroupedOutput {
+            Net(group net_group),
+            Count(Count),
+        }
+    }
+
+    /// The source of a failure, as the type `T` it holds.
+    fn source<T: Error + 'static>(err: &NetError) -> Option<&T> {
+        err.source().and_then(|source| source.downcast_ref())
+    }
+
+    /// Holds when `Q` goes to the net slot.
+    fn routes_to_the_net_slot<Q: Route<Slot = NetSlot>>() {}
+
+    #[test]
+    fn a_timeout_and_an_end_of_stream_display_without_source() {
+        let timed_out = NetError::TimedOut;
+        assert_eq!(timed_out.to_string(), "Network request timed out");
+        assert!(timed_out.source().is_none());
+
+        let eof = NetError::Eof;
+        assert_eq!(eof.to_string(), "Stream ended before the read completed");
+        assert!(eof.source().is_none());
+    }
+
+    /// A read or a write refused because a run before was dropped
+    /// mid-command fails as the host's own error, `NetOutOfStep`, so a
+    /// session reads it as a lost connection.
+    #[test]
+    fn a_stream_request_refused_out_of_step_fails_as_a_lost_connection() {
+        let Some(Err(read)) = NetRead::refuse(Refused::OutOfStep) else {
+            panic!("a read is refused");
+        };
+        let write = NetWrite::refuse(Refused::OutOfStep).unwrap().unwrap_err();
+
+        for err in [read, write] {
+            assert!(matches!(err, NetError::Failed(_)));
+            assert_eq!(source::<NetOutOfStep>(&err), Some(&NetOutOfStep));
+            assert_eq!(
+                err.source().unwrap().to_string(),
+                "Stream out of step after a run dropped mid-command"
+            );
+        }
+    }
+
+    /// A stream request refused because its run touches too many open
+    /// streams fails with `NetTooManyStreams` as its source.
+    #[test]
+    fn a_stream_request_refused_for_too_many_streams_names_it() {
+        let err = NetError::from(Refused::TooManyStreams);
+
+        assert!(matches!(err, NetError::Failed(_)));
+        assert_eq!(source::<NetTooManyStreams>(&err), Some(&NetTooManyStreams));
+        assert_eq!(
+            err.source().unwrap().to_string(),
+            "Too many open streams in one run"
+        );
+    }
+
+    /// Every network request, datagram ones included, goes to the one net
+    /// slot, so one module owns every stream and socket.
+    #[test]
+    fn every_network_request_routes_to_the_net_slot() {
+        routes_to_the_net_slot::<NetRead>();
+        routes_to_the_net_slot::<NetWrite>();
+        routes_to_the_net_slot::<NetConnect>();
+        routes_to_the_net_slot::<NetOpen>();
+        routes_to_the_net_slot::<NetTlsUpgrade>();
+        routes_to_the_net_slot::<NetTlsAccept>();
+        routes_to_the_net_slot::<NetClose>();
+        routes_to_the_net_slot::<NetBind>();
+        routes_to_the_net_slot::<NetSendTo>();
+        routes_to_the_net_slot::<NetWait>();
+    }
+
+    /// Connects, closes, then counts.
+    async fn connect_close_count<V>(io: Io<V>) -> u32
+    where
+        V: Yields<NetConnect> + Yields<NetClose> + Yields<Count>,
+    {
+        let handle = io
+            .connect(NetEndpoint::Unix("sock".into()), NetProfile::default())
+            .await
+            .unwrap();
+        io.close(handle).await.unwrap();
+        io.r#yield::<Count, _, _>((), |count| count).await
+    }
+
+    #[test]
+    fn a_group_travels_in_one_variant() {
+        let coroutine = pin!(connect_close_count(Io::<Grouped>::new()));
+        let mut pump = Pump::<Grouped, _, _>::new(coroutine, ReadBuffer::new(4, 4));
+        let mut asked = Vec::new();
+
+        let output = loop {
+            match pump.resume() {
+                PumpState::Yielded {
+                    request: ask,
+                    answer,
+                } => match ask {
+                    GroupedYield::Net(NetYield::Connect(_)) => {
+                        asked.push("connect");
+                        answer.reply(GroupedOutput::Net(NetOutput::Connect(Ok(Handle(1)))));
+                    }
+                    GroupedYield::Net(NetYield::Close(_)) => {
+                        asked.push("close");
+                        answer.reply(<Grouped as Yields<NetClose>>::reply(Ok(())));
+                    }
+                    GroupedYield::Net(_) => panic!("unexpected network request"),
+                    GroupedYield::Count(()) => {
+                        asked.push("count");
+                        answer.reply(GroupedOutput::Count(3));
+                    }
+                },
+                PumpState::Complete(output) => break output,
+            }
+        };
+
+        assert_eq!(output, 3);
+        assert_eq!(asked, ["connect", "close", "count"]);
+    }
+
+    /// `take` reaches into the group's variant, and gives the sum back
+    /// whole for any other request.
+    #[test]
+    fn take_picks_a_request_through_the_group() {
+        let count = <Grouped as Yields<Count>>::wrap(());
+        let count = <Grouped as Yields<NetClose>>::take(count).expect_err("a count");
+        assert!(<Grouped as Yields<Count>>::take(count).is_ok());
+
+        let close = <Grouped as Yields<NetClose>>::wrap(Handle(4));
+        let close = <Grouped as Yields<NetRead>>::take(close).expect_err("a close");
+        let close = <Grouped as Yields<Count>>::take(close).expect_err("a close");
+        assert_eq!(
+            <Grouped as Yields<NetClose>>::take(close).ok(),
+            Some(Handle(4))
+        );
+    }
+
+    /// A group request answered with the reply of another variant.
+    #[test]
+    #[should_panic(expected = "reply of another kind")]
+    fn a_group_request_answered_with_another_variant() {
+        let coroutine = pin!(Io::<Grouped>::new().read(Handle(0), |_| ()));
+        let mut pump = Pump::<Grouped, _, _>::new(coroutine, ReadBuffer::new(4, 4));
+        let PumpState::Yielded { request: _, answer } = pump.resume() else {
+            panic!("a read");
+        };
+        answer.reply(GroupedOutput::Count(0));
+        pump.resume();
     }
 }
